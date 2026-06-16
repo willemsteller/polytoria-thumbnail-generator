@@ -16,7 +16,7 @@ public class Program
         WindowOptions options = WindowOptions.Default with
         {
             Size = new Vector2D<int>(800, 600),
-            Title = "Polytoria Renderer"
+            Title = "Polytoria Renderer",
         };
 
         _window = Window.Create(options);

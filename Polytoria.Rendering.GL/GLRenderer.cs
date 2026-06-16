@@ -58,6 +58,10 @@ public class GLRenderer : IRenderer
 		_shader.SetMatrix4("projection", _projection);
 
 		_shader.SetVector3("color", new Vector3(1.0f, 0.5f, 0.31f));
+		_shader.SetVector3("lightDir", new Vector3(-0.2f, -1.0f, -0.3f));
+		_shader.SetVector3("viewPos", new Vector3(2f, 1f, 2f));
+		_shader.SetVector3("lightColor", new Vector3(1.0f, 1.0f, 1.0f));
+
 		_cube.Draw();
 	}
 
