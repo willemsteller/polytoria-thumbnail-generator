@@ -1,3 +1,4 @@
+using System.Drawing;
 using System.Numerics;
 using System.Text;
 using Silk.NET.Maths;
@@ -66,6 +67,17 @@ public sealed class GLShader : IDisposable
 	{
 		Use();
 		_gl.Uniform3(GetUniformLocation(name), data);
+	}
+
+	public void SetVector4(string name, Vector4 data)
+	{
+		Use();
+		_gl.Uniform4(GetUniformLocation(name), data);
+	}
+
+	public void SetVector4(string name, Color data)
+	{
+		SetVector4(name, new Vector4(data.R / 255f, data.G / 255f, data.B / 255f, data.A / 255f));
 	}
 
 	public unsafe void SetMatrix4(string name, Matrix4X4<float> data)

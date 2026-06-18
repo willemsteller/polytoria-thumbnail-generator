@@ -36,6 +36,31 @@ public sealed class GLTexture : IDisposable
 		_gl.GenerateMipmap(TextureTarget.Texture2D);
 	}
 
+	public unsafe GLTexture(GLApi gl, ReadOnlySpan<byte> data, ImportSettings settings = default)
+	{
+		_gl = gl;
+
+		ImageResult image = ImageResult.FromMemory(data.ToArray(), ColorComponents.RedGreenBlueAlpha);
+		Width = image.Width;
+		Height = image.Height;
+		Handle = _gl.GenTexture();
+
+		InternalFormat internalFormat = settings.UseSrgb ? InternalFormat.SrgbAlpha : InternalFormat.Rgba;
+
+		Use();
+
+		fixed (byte* pixelData = image.Data)
+		{
+			_gl.TexImage2D(TextureTarget.Texture2D, 0, internalFormat, (uint)Width, (uint)Height, 0, PixelFormat.Rgba, PixelType.UnsignedByte, pixelData);
+		}
+
+		_gl.TexParameter(TextureTarget.Texture2D, TextureParameterName.TextureMinFilter, (int)settings.TextureMinFilter);
+		_gl.TexParameter(TextureTarget.Texture2D, TextureParameterName.TextureMagFilter, (int)settings.TextureMagFilter);
+		_gl.TexParameter(TextureTarget.Texture2D, TextureParameterName.TextureWrapS, (int)settings.TextureWrapMode);
+		_gl.TexParameter(TextureTarget.Texture2D, TextureParameterName.TextureWrapT, (int)settings.TextureWrapMode);
+		_gl.GenerateMipmap(TextureTarget.Texture2D);
+	}
+
 	public uint Handle { get; }
 	public int Width { get; }
 	public int Height { get; }

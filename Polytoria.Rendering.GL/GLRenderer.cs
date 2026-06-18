@@ -1,4 +1,5 @@
 using System.Numerics;
+using Polytoria.Assets;
 using Polytoria.Rendering;
 using Polytoria.Rendering.GL;
 using Silk.NET.Maths;
@@ -9,7 +10,8 @@ public class GLRenderer : IRenderer
 {
 	private readonly GLApi _gl;
 	private readonly GLShader _shader;
-	private GLMesh _cube;
+
+	private readonly List<GLModel> _models;
 
 	private uint _viewportWidth, _viewportHeight;
 	private bool _disposed;
@@ -24,15 +26,17 @@ public class GLRenderer : IRenderer
 		string assetRoot = Path.Combine(AppContext.BaseDirectory, "Assets");
 		_shader = new GLShader(_gl, Path.Combine(assetRoot, "Shaders", "lit.vert"), Path.Combine(assetRoot, "Shaders", "lit.frag"));
 
-		MeshData cubeData = MeshGenerator.CreateCube();
-		_cube = new GLMesh(_gl, cubeData);
+		_models = new List<GLModel> {
+			new GLModel(_gl, GltfModelLoader.Load(Path.Combine(assetRoot, "Models", "Pauly.glb"))),
+			new GLModel(_gl, GltfModelLoader.Load(Path.Combine(assetRoot, "Models", "cobra.glb")))
+		};
 
 		Matrix4X4<float> scale = Matrix4X4.CreateScale(1f);
 		Matrix4X4<float> rotation = Matrix4X4.CreateFromQuaternion(Quaternion<float>.Identity);
 		Matrix4X4<float> translation = Matrix4X4.CreateTranslation(0f, 0f, 0f);
 		_model = scale * rotation * translation;
 		_projection = Matrix4X4.CreatePerspectiveFieldOfView(MathF.PI / 4f, 800f / 600f, 0.1f, 100f);
-		_view = Matrix4X4.CreateLookAt(ToVector3D(new Vector3(2f, 1f, 2f)), ToVector3D(new Vector3(0f, 0f, 0f)), ToVector3D(new Vector3(0f, 1f, 0f)));
+		_view = Matrix4X4.CreateLookAt(ToVector3D(new Vector3(8f, 10f, 18f)), ToVector3D(new Vector3(0f, 7f, 0f)), ToVector3D(new Vector3(0f, 1f, 0f)));
 
 	}
 
@@ -57,12 +61,16 @@ public class GLRenderer : IRenderer
 		_shader.SetMatrix4("view", _view);
 		_shader.SetMatrix4("projection", _projection);
 
-		_shader.SetVector3("color", new Vector3(1.0f, 0.5f, 0.31f));
-		_shader.SetVector3("lightDir", new Vector3(-0.2f, -1.0f, -0.3f));
-		_shader.SetVector3("viewPos", new Vector3(2f, 1f, 2f));
-		_shader.SetVector3("lightColor", new Vector3(1.0f, 1.0f, 1.0f));
+		_shader.SetVector3("ambientColor", new Vector3(0.6f, 0.6f, 0.6f));
+		_shader.SetVector3("light.direction", new Vector3(-0.4f, -1.0f, -0.4f));
+		_shader.SetVector3("light.diffuse", new Vector3(0.8f, 0.8f, 0.8f));
+		_shader.SetVector3("light.specular", new Vector3(0f, 0f, 0f));
+		_shader.SetVector3("viewPos", new Vector3(5f, 10f, 5f));
 
-		_cube.Draw();
+		foreach (var model in _models)
+		{
+			model.Draw(_shader, _model);
+		}
 	}
 
 	public void Resize(int width, int height)
@@ -75,6 +83,7 @@ public class GLRenderer : IRenderer
 		_viewportWidth = (uint)width;
 		_viewportHeight = (uint)height;
 		_gl.Viewport(0, 0, _viewportWidth, _viewportHeight);
+		_projection = Matrix4X4.CreatePerspectiveFieldOfView(MathF.PI / 4f, width / (float)height, 0.1f, 100f);
 	}
 
 	public void Dispose()
@@ -82,8 +91,12 @@ public class GLRenderer : IRenderer
 		if (!_disposed)
 		{
 			_shader.Dispose();
-			_cube.Dispose();
+			foreach (var model in _models)
+			{
+				model.Dispose();
+			}
 			_disposed = true;
+			GC.SuppressFinalize(this);
 		}
 	}
 

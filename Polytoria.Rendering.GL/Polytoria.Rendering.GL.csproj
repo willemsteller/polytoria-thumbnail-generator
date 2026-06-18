@@ -2,6 +2,7 @@
 
   <ItemGroup>
     <ProjectReference Include="../Polytoria.Rendering/Polytoria.Rendering.csproj" />
+	<ProjectReference Include="../Polytoria.Assets/Polytoria.Assets.csproj" />
   </ItemGroup>
 
   <PropertyGroup>
