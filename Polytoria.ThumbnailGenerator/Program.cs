@@ -1,5 +1,8 @@
-﻿using Polytoria.Rendering;
+﻿using System.Text.Encodings.Web;
+using System.Text.Json;
+using Polytoria.Rendering;
 using Polytoria.Rendering.GL;
+using Polytoria.ThumbnailGenerator.DTOs;
 using Silk.NET.Maths;
 using Silk.NET.OpenGL;
 using Silk.NET.Windowing;
@@ -8,54 +11,64 @@ namespace Polytoria.ThumbnailGenerator;
 
 public class Program
 {
-	private static IWindow _window = null!;
-	private static IRenderer _renderer = null!;
-
-	public static void Main(string[] args)
+	public static async Task Main(string[] args)
 	{
-		WindowOptions options = WindowOptions.Default with
+		if (args.Contains("--preview"))
 		{
-			Size = new Vector2D<int>(800, 600),
-			Title = "Polytoria Renderer",
-		};
-
-		_window = Window.Create(options);
-		_window.Load += OnLoad;
-		_window.Render += OnRender;
-		_window.Closing += OnClosing;
-		_window.FramebufferResize += OnFramebufferResize;
-		_window.Run();
-	}
-
-	private static void OnLoad()
-	{
-		_renderer = new GLRenderer(_window.CreateOpenGL());
-		UpdateFramebufferSize(_window.FramebufferSize);
-	}
-
-	private static void OnRender(double deltaTime)
-	{
-		_renderer.Render();
-		_window.Title = $"Polytoria Renderer - FPS: {1.0 / deltaTime:F2}";
-	}
-
-	private static void OnClosing()
-	{
-		_renderer.Dispose();
-	}
-
-	private static void OnFramebufferResize(Vector2D<int> newSize)
-	{
-		UpdateFramebufferSize(newSize);
-	}
-
-	private static void UpdateFramebufferSize(Vector2D<int> framebufferSize)
-	{
-		if (framebufferSize.X <= 0 || framebufferSize.Y <= 0)
-		{
+			PreviewRunner.Run();
 			return;
 		}
 
-		_renderer.Resize(framebufferSize.X, framebufferSize.Y);
+		WebApplicationBuilder builder = WebApplication.CreateSlimBuilder(args);
+
+		builder.Services.ConfigureHttpJsonOptions(options =>
+		{
+			options.SerializerOptions.Encoder = JavaScriptEncoder.UnsafeRelaxedJsonEscaping;
+			options.SerializerOptions.PropertyNamingPolicy = JsonNamingPolicy.CamelCase;
+			options.SerializerOptions.TypeInfoResolverChain.Insert(0, AppJsonSerializerContext.Default);
+		});
+
+		builder.Services.AddSingleton<RenderWorker>();
+		builder.Services.AddHostedService(sp => sp.GetRequiredService<RenderWorker>());
+
+		WebApplication app = builder.Build();
+		string? rendererKey = builder.Configuration["RENDERER_KEY"];
+
+		app.MapGet("/health", () =>
+		{
+			return Results.Ok(new
+			{
+				ok = true
+			});
+		});
+
+		app.MapPost("/render", async (RenderRequest req, RenderWorker worker, HttpContext ctx, CancellationToken cancellationToken) =>
+		{
+			if (!string.IsNullOrEmpty(rendererKey))
+			{
+				string? auth = ctx.Request.Headers.Authorization;
+				if (!string.Equals(auth, rendererKey, StringComparison.Ordinal))
+				{
+					return Results.Json(
+						new RenderResponse
+						{
+							Success = false,
+							Message = "Forbidden"
+						},
+						AppJsonSerializerContext.Default.RenderResponse,
+						statusCode: StatusCodes.Status403Forbidden
+					);
+				}
+			}
+
+			RenderResponse response = await worker.RenderAsync(req, cancellationToken);
+
+			return Results.Json(
+				response,
+				statusCode: response.Success ? StatusCodes.Status200OK : StatusCodes.Status400BadRequest
+			);
+		});
+
+		await app.RunAsync();
 	}
 }

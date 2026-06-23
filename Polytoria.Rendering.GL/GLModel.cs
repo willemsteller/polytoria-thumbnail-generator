@@ -1,4 +1,6 @@
+using System.Numerics;
 using Polytoria.Assets;
+using SharpGLTF.Schema2;
 using Silk.NET.Maths;
 using Silk.NET.OpenGL;
 using GLApi = Silk.NET.OpenGL.GL;
@@ -13,12 +15,15 @@ public sealed class GLModel : IDisposable
 	private readonly Primitive[] _primitives;
 	private bool _disposed;
 
+	public Bounds Bounds { get; }
+
 	public GLModel(GLApi gl, ModelData modelData)
 	{
 		_gl = gl;
 		_textures = CreateTextures(modelData.Textures);
 		_materials = CreateMaterials(modelData.Materials);
 		_primitives = CreatePrimitives(modelData.Primitives);
+		Bounds = CalculateBounds(modelData.Primitives);
 	}
 
 	public void Draw(GLShader shader, Matrix4X4<float> model)
@@ -145,5 +150,22 @@ public sealed class GLModel : IDisposable
 			Material = material;
 			Transform = transform;
 		}
+	}
+
+	private static Bounds CalculateBounds(MeshPrimitiveData[] primitives)
+	{
+		Bounds bounds = Bounds.Empty;
+
+		foreach (MeshPrimitiveData prim in primitives)
+		{
+			Matrix4x4 trans = prim.Transform;
+			foreach (Vertex v in prim.Mesh.Vertices)
+			{
+				Vector3 p = Vector3.Transform(v.Position, trans);
+				bounds = bounds.Encapsulate(p);
+			}
+		}
+
+		return bounds;
 	}
 }

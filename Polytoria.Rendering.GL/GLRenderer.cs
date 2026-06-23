@@ -4,6 +4,8 @@ using Polytoria.Rendering;
 using Polytoria.Rendering.GL;
 using Silk.NET.Maths;
 using Silk.NET.OpenGL;
+using StbImageWriteSharp;
+using Buffer = System.Buffer;
 using GLApi = Silk.NET.OpenGL.GL;
 
 public class GLRenderer : IRenderer
@@ -11,12 +13,18 @@ public class GLRenderer : IRenderer
 	private readonly GLApi _gl;
 	private readonly GLShader _shader;
 
-	private readonly List<GLModel> _models;
+	private readonly List<GLModel> _activeModels = new();
+	private readonly Dictionary<string, GLModel> _modelCache = new();
+	private readonly GLRenderTarget _renderTarget;
+
+	private RenderScene? _scene;
 
 	private uint _viewportWidth, _viewportHeight;
 	private bool _disposed;
 
 	Matrix4X4<float> _model, _view, _projection;
+
+	public RenderScene? Scene => _scene;
 
 	public GLRenderer(GLApi gl)
 	{
@@ -25,11 +33,7 @@ public class GLRenderer : IRenderer
 
 		string assetRoot = Path.Combine(AppContext.BaseDirectory, "Assets");
 		_shader = new GLShader(_gl, Path.Combine(assetRoot, "Shaders", "lit.vert"), Path.Combine(assetRoot, "Shaders", "lit.frag"));
-
-		_models = new List<GLModel> {
-			new GLModel(_gl, GltfModelLoader.Load(Path.Combine(assetRoot, "Models", "Pauly.glb"))),
-			new GLModel(_gl, GltfModelLoader.Load(Path.Combine(assetRoot, "Models", "cobra.glb")))
-		};
+		_renderTarget = new(gl);
 
 		Matrix4X4<float> scale = Matrix4X4.CreateScale(1f);
 		Matrix4X4<float> rotation = Matrix4X4.CreateFromQuaternion(Quaternion<float>.Identity);
@@ -37,7 +41,6 @@ public class GLRenderer : IRenderer
 		_model = scale * rotation * translation;
 		_projection = Matrix4X4.CreatePerspectiveFieldOfView(MathF.PI / 4f, 800f / 600f, 0.1f, 100f);
 		_view = Matrix4X4.CreateLookAt(ToVector3D(new Vector3(8f, 10f, 18f)), ToVector3D(new Vector3(0f, 7f, 0f)), ToVector3D(new Vector3(0f, 1f, 0f)));
-
 	}
 
 	private void Init()
@@ -53,8 +56,8 @@ public class GLRenderer : IRenderer
 	public void Render()
 	{
 		ObjectDisposedException.ThrowIf(_disposed, this);
-
-		_gl.ClearColor(0.5f, 0.5f, 0.5f, 1.0f);
+		Vector4 clear = _scene != null ? new Vector4(_scene.ClearColor.R / 255f, _scene.ClearColor.G / 255f, _scene.ClearColor.B / 255f, _scene.ClearColor.A / 255f) : new Vector4(0.5f, 0.5f, 0.5f, 1.0f);
+		_gl.ClearColor(clear.X, clear.Y, clear.Z, clear.W);
 		_gl.Clear((uint)(ClearBufferMask.ColorBufferBit | ClearBufferMask.DepthBufferBit));
 		_shader.Use();
 		_shader.SetMatrix4("model", _model);
@@ -67,11 +70,155 @@ public class GLRenderer : IRenderer
 		_shader.SetVector3("light.specular", new Vector3(0f, 0f, 0f));
 		_shader.SetVector3("viewPos", new Vector3(5f, 10f, 5f));
 
-		foreach (var model in _models)
+		foreach (var model in _activeModels)
 		{
 			model.Draw(_shader, _model);
 		}
 	}
+
+	public byte[] RenderPng(RenderScene scene)
+	{
+		ObjectDisposedException.ThrowIf(_disposed, this);
+		SetScene(scene);
+		_renderTarget.Resize(scene.Width, scene.Height);
+		_renderTarget.Bind();
+
+		try
+		{
+			Resize(scene.Width, scene.Height);
+			Render();
+			return ReadFramebufferPng(scene.Width, scene.Height);
+		}
+		finally
+		{
+			_renderTarget.Unbind();
+		}
+	}
+
+	private unsafe byte[] ReadFramebufferPng(int width, int height)
+	{
+		byte[] pixels = new byte[width * height * 4];
+		_gl.PixelStore(PixelStoreParameter.PackAlignment, 1);
+
+		fixed (byte* ptr = pixels)
+		{
+			_gl.ReadPixels(0, 0, (uint)width, (uint)height, PixelFormat.Rgba, PixelType.UnsignedByte, ptr);
+		}
+
+		int stride = width * 4;
+		byte[] temp = new byte[stride];
+
+		for (int y = 0; y < height / 2; y++)
+		{
+			int top = y * stride;
+			int bottom = (height - 1 - y) * stride;
+
+			Buffer.BlockCopy(pixels, top, temp, 0, stride);
+			Buffer.BlockCopy(pixels, bottom, pixels, top, stride);
+			Buffer.BlockCopy(temp, 0, pixels, bottom, stride);
+		}
+
+		using MemoryStream stream = new();
+		ImageWriter writer = new();
+		writer.WritePng(pixels, width, height, ColorComponents.RedGreenBlueAlpha, stream);
+		return stream.ToArray();
+	}
+
+	public void SetScene(RenderScene scene)
+	{
+		ObjectDisposedException.ThrowIf(_disposed, this);
+		_scene = scene;
+		_activeModels.Clear();
+
+		foreach (string path in scene.ModelPaths)
+		{
+			_activeModels.Add(GetOrCreateModel(path));
+		}
+
+		Resize(scene.Width, scene.Height);
+		FitCamera(scene);
+	}
+
+	private GLModel GetOrCreateModel(string path)
+	{
+		string baseDir = AppContext.BaseDirectory;
+		string fullPath = Path.GetFullPath(Path.Combine(baseDir, path));
+
+		string allowedRoot = Path.GetFullPath(Path.Combine(baseDir, "Assets"));
+		if (!fullPath.StartsWith(allowedRoot, StringComparison.OrdinalIgnoreCase))
+		{
+			throw new InvalidOperationException("Model path must be inside the Assets directory.");
+		}
+
+		if (!File.Exists(fullPath))
+		{
+			throw new FileNotFoundException("Model file was not found.", fullPath);
+		}
+
+		if (_modelCache.TryGetValue(fullPath, out GLModel? cached))
+		{
+			return cached;
+		}
+
+		ModelData data = GltfModelLoader.Load(fullPath);
+		GLModel model = new(_gl, data);
+		_modelCache[fullPath] = model;
+		return model;
+	}
+
+	private void FitCamera(RenderScene scene)
+	{
+		Bounds bounds = Bounds.Empty;
+
+		foreach (GLModel model in _activeModels)
+		{
+			bounds = bounds.Encapsulate(model.Bounds);
+		}
+
+		bounds = bounds.Expand(scene.CameraPadding);
+
+		Vector3 center = bounds.Center;
+		Vector3 size = bounds.Size;
+
+		float largest = MathF.Max(size.X, MathF.Max(size.Y, size.Z));
+		if (largest <= 0f)
+		{
+			largest = 0f;
+		}
+
+		float pitch = DegToRad(scene.CameraX);
+		float yaw = DegToRad(scene.CameraY);
+
+		Vector3 dirFromCenter = Vector3.Normalize(new Vector3(
+			MathF.Cos(pitch) * MathF.Sin(yaw),
+			MathF.Sin(pitch),
+			MathF.Cos(pitch) * MathF.Cos(yaw)
+		));
+
+		float fov = DegToRad(scene.CameraFov);
+		float dist = (largest * 0.5f) / MathF.Tan(fov * 0.5f);
+		dist *= 1.8f;
+
+		Vector3 eye = center + dirFromCenter * dist;
+		_view = Matrix4X4.CreateLookAt(
+			ToVector3D(eye),
+			ToVector3D(center),
+			ToVector3D(Vector3.UnitY)
+		);
+
+		_projection = Matrix4X4.CreatePerspectiveFieldOfView(
+			fov,
+			scene.Width / (float)scene.Height,
+			0.1f,
+			1000f
+		);
+	}
+
+	public void FitActiveScene()
+	{
+		if (_scene != null) FitCamera(_scene);
+	}
+
 
 	public void Resize(int width, int height)
 	{
@@ -91,7 +238,8 @@ public class GLRenderer : IRenderer
 		if (!_disposed)
 		{
 			_shader.Dispose();
-			foreach (var model in _models)
+			_renderTarget.Dispose();
+			foreach (var model in _activeModels)
 			{
 				model.Dispose();
 			}
@@ -103,5 +251,10 @@ public class GLRenderer : IRenderer
 	private static Vector3D<float> ToVector3D(Vector3 value)
 	{
 		return new Vector3D<float>(value.X, value.Y, value.Z);
+	}
+
+	private static float DegToRad(float deg)
+	{
+		return deg * MathF.PI / 180f;
 	}
 }
