@@ -86,6 +86,7 @@ public class GLRenderer : IRenderer
 		try
 		{
 			Resize(scene.Width, scene.Height);
+			FitCamera(scene);
 			Render();
 			return ReadFramebufferPng(scene.Width, scene.Height);
 		}
@@ -134,9 +135,6 @@ public class GLRenderer : IRenderer
 		{
 			_activeModels.Add(GetOrCreateModel(path));
 		}
-
-		Resize(scene.Width, scene.Height);
-		FitCamera(scene);
 	}
 
 	private GLModel GetOrCreateModel(string path)
@@ -175,16 +173,25 @@ public class GLRenderer : IRenderer
 			bounds = bounds.Encapsulate(model.Bounds);
 		}
 
-		bounds = bounds.Expand(scene.CameraPadding);
+		if (bounds.IsEmpty)
+		{
+			throw new InvalidOperationException("Cannot fit camera because the scene has no geometry");
+		}
+
+		bounds = bounds.Expand(MathF.Max(0f, scene.CameraPadding));
 
 		Vector3 center = bounds.Center;
 		Vector3 size = bounds.Size;
 
-		float largest = MathF.Max(size.X, MathF.Max(size.Y, size.Z));
-		if (largest <= 0f)
-		{
-			largest = 0f;
-		}
+		float aspect = scene.Width / (float)scene.Height;
+		float fov = Math.Clamp(DegToRad(scene.CameraFov), DegToRad(5f), DegToRad(120f));
+
+		float fitHeight = MathF.Max(size.Y, size.X / MathF.Max(aspect, 0.0001f));
+		float fitDepth = size.Z * 0.5f;
+
+		float dist = (fitHeight * 0.5f) / MathF.Tan(fov * 0.5f);
+		dist += fitDepth;
+		dist = MathF.Max(dist, 1f);
 
 		float pitch = DegToRad(scene.CameraX);
 		float yaw = DegToRad(scene.CameraY);
@@ -195,10 +202,6 @@ public class GLRenderer : IRenderer
 			MathF.Cos(pitch) * MathF.Cos(yaw)
 		));
 
-		float fov = DegToRad(scene.CameraFov);
-		float dist = (largest * 0.5f) / MathF.Tan(fov * 0.5f);
-		dist *= 1.8f;
-
 		Vector3 eye = center + dirFromCenter * dist;
 		_view = Matrix4X4.CreateLookAt(
 			ToVector3D(eye),
@@ -208,7 +211,7 @@ public class GLRenderer : IRenderer
 
 		_projection = Matrix4X4.CreatePerspectiveFieldOfView(
 			fov,
-			scene.Width / (float)scene.Height,
+			aspect,
 			0.1f,
 			1000f
 		);
@@ -230,22 +233,25 @@ public class GLRenderer : IRenderer
 		_viewportWidth = (uint)width;
 		_viewportHeight = (uint)height;
 		_gl.Viewport(0, 0, _viewportWidth, _viewportHeight);
-		_projection = Matrix4X4.CreatePerspectiveFieldOfView(MathF.PI / 4f, width / (float)height, 0.1f, 100f);
 	}
 
 	public void Dispose()
 	{
-		if (!_disposed)
+		if (_disposed)
 		{
-			_shader.Dispose();
-			_renderTarget.Dispose();
-			foreach (var model in _activeModels)
-			{
-				model.Dispose();
-			}
-			_disposed = true;
-			GC.SuppressFinalize(this);
+			return;
 		}
+		_shader.Dispose();
+		_renderTarget.Dispose();
+		foreach (var model in _modelCache.Values.Distinct())
+		{
+			model.Dispose();
+		}
+		_activeModels.Clear();
+		_modelCache.Clear();
+
+		_disposed = true;
+		GC.SuppressFinalize(this);
 	}
 
 	private static Vector3D<float> ToVector3D(Vector3 value)
